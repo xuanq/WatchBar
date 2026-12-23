@@ -1,0 +1,371 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		13DE4CED3D59F2A9D479A7F4 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5627B92821AE75DB6F7D4735 /* Models.swift */; };
+		2DF1A4245CA0436F5012FA72 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD7A595115DF5D6BB9ED6F99 /* SharedStore.swift */; };
+		ABED8434E8221F70A7EC2F2B /* WatchBarApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB7EC7DFDE7D05F313FEECF1 /* WatchBarApp.swift */; };
+		31E489FF6BA10156989C5721 /* ProcessMonitor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 19EF75770E0FEF3A1AAF5502 /* ProcessMonitor.swift */; };
+		FEA51493A7A077ECBAFAD5F2 /* MenuBarPanelView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C6AB6817894187BE62B4BD67 /* MenuBarPanelView.swift */; };
+		9A1E44DD7B038D7561AEFEA2 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5627B92821AE75DB6F7D4735 /* Models.swift */; };
+		B5400ABDE12BF714E1BE8E56 /* SharedStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = FD7A595115DF5D6BB9ED6F99 /* SharedStore.swift */; };
+		8D8833BDC022F58B191A46AE /* WatchBarWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9635CB72A44A661D6D15184 /* WatchBarWidget.swift */; };
+		6024FF5BCFCA4F4D306E78F3 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 0C07E126694810997D45A38A /* Assets.xcassets */; };
+		5C4221740D1A2F0BF76EBAA1 /* WatchBarWidget.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0CACA06847DB2DB0E73BD413 /* WatchBarWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		35A85AFB18A8B7E814DCFBBB /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B47272CADB78CB57191AA815;
+			remoteInfo = WatchBarWidget;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		B6D353CF54B2729BC4269D19 /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				5C4221740D1A2F0BF76EBAA1 /* WatchBarWidget.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXFileReference section */
+		845F65209D19F1E91A3C573D /* WatchBar.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = WatchBar.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0CACA06847DB2DB0E73BD413 /* WatchBarWidget.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = WatchBarWidget.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5627B92821AE75DB6F7D4735 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Models.swift; sourceTree = "<group>"; };
+		FD7A595115DF5D6BB9ED6F99 /* SharedStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedStore.swift; sourceTree = "<group>"; };
+		BB7EC7DFDE7D05F313FEECF1 /* WatchBarApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBarApp.swift; sourceTree = "<group>"; };
+		19EF75770E0FEF3A1AAF5502 /* ProcessMonitor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProcessMonitor.swift; sourceTree = "<group>"; };
+		C6AB6817894187BE62B4BD67 /* MenuBarPanelView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuBarPanelView.swift; sourceTree = "<group>"; };
+		E9B1BE6000655126DF3C7D61 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		FB78D14C5E74629D6679C8A8 /* WatchBar.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WatchBar.entitlements; sourceTree = "<group>"; };
+		0C07E126694810997D45A38A /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		D9635CB72A44A661D6D15184 /* WatchBarWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchBarWidget.swift; sourceTree = "<group>"; };
+		926924FD0D810C41F9D11748 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = Info.plist; sourceTree = "<group>"; };
+		000F8F7F462DC3F75B563BFD /* WatchBarWidget.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = WatchBarWidget.entitlements; sourceTree = "<group>"; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		BF8D21E9E84F4DF4F2CFEE1E /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		994750D2B75DF8CB5733446D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		AB48CFA305015276AB5620D4 = {
+			isa = PBXGroup;
+			children = (
+				239D4B6E1360302B8ED4C8C0 /* Shared */,
+				C8A1E76B6CA46DDC89E29CCD /* WatchBar */,
+				BB8CE023B322DD298DE2B1AB /* WatchBarWidget */,
+				692092DE1C1C8624E142B71D /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		239D4B6E1360302B8ED4C8C0 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				5627B92821AE75DB6F7D4735 /* Models.swift */,
+				FD7A595115DF5D6BB9ED6F99 /* SharedStore.swift */,
+			);
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		C8A1E76B6CA46DDC89E29CCD /* WatchBar */ = {
+			isa = PBXGroup;
+			children = (
+				BB7EC7DFDE7D05F313FEECF1 /* WatchBarApp.swift */,
+				19EF75770E0FEF3A1AAF5502 /* ProcessMonitor.swift */,
+				C6AB6817894187BE62B4BD67 /* MenuBarPanelView.swift */,
+				E9B1BE6000655126DF3C7D61 /* Info.plist */,
+				FB78D14C5E74629D6679C8A8 /* WatchBar.entitlements */,
+				0C07E126694810997D45A38A /* Assets.xcassets */,
+			);
+			path = WatchBar;
+			sourceTree = "<group>";
+		};
+		BB8CE023B322DD298DE2B1AB /* WatchBarWidget */ = {
+			isa = PBXGroup;
+			children = (
+				D9635CB72A44A661D6D15184 /* WatchBarWidget.swift */,
+				926924FD0D810C41F9D11748 /* Info.plist */,
+				000F8F7F462DC3F75B563BFD /* WatchBarWidget.entitlements */,
+			);
+			path = WatchBarWidget;
+			sourceTree = "<group>";
+		};
+		692092DE1C1C8624E142B71D /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				845F65209D19F1E91A3C573D /* WatchBar.app */,
+				0CACA06847DB2DB0E73BD413 /* WatchBarWidget.appex */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		B902F7C2327297FC583709E1 /* WatchBar */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = D3ACBE0AEDC735B7C4275A36 /* Build configuration list for PBXNativeTarget "WatchBar" */;
+			buildPhases = (
+				68794D95D50DF8ED5158D413 /* Sources */,
+				BF8D21E9E84F4DF4F2CFEE1E /* Frameworks */,
+				253694B87BCB5FB6ECA0DC84 /* Resources */,
+				B6D353CF54B2729BC4269D19 /* Embed Foundation Extensions */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				EA451E51CB2155752B017392 /* PBXTargetDependency */,
+			);
+			name = WatchBar;
+			productName = WatchBar;
+			productReference = 845F65209D19F1E91A3C573D /* WatchBar.app */;
+			productType = "com.apple.product-type.application";
+		};
+		B47272CADB78CB57191AA815 /* WatchBarWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 459B061CA79F721F4D829310 /* Build configuration list for PBXNativeTarget "WatchBarWidget" */;
+			buildPhases = (
+				7DF076486C398857149CA5C5 /* Sources */,
+				994750D2B75DF8CB5733446D /* Frameworks */,
+				9D903E3F940CCEC8657CB75F /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = WatchBarWidget;
+			productName = WatchBarWidget;
+			productReference = 0CACA06847DB2DB0E73BD413 /* WatchBarWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		98F54143AB4E86B28C3AFEE0 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+			};
+			buildConfigurationList = D6CC217727934A074E68F345 /* Build configuration list for PBXProject "WatchBar" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = zh_CN;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				zh_CN,
+			);
+			mainGroup = AB48CFA305015276AB5620D4;
+			productRefGroup = 692092DE1C1C8624E142B71D /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B902F7C2327297FC583709E1 /* WatchBar */,
+				B47272CADB78CB57191AA815 /* WatchBarWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		253694B87BCB5FB6ECA0DC84 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6024FF5BCFCA4F4D306E78F3 /* Assets.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9D903E3F940CCEC8657CB75F /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		68794D95D50DF8ED5158D413 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				13DE4CED3D59F2A9D479A7F4 /* models */,
+				2DF1A4245CA0436F5012FA72 /* store */,
+				ABED8434E8221F70A7EC2F2B /* app_entry */,
+				31E489FF6BA10156989C5721 /* monitor */,
+				FEA51493A7A077ECBAFAD5F2 /* panel */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7DF076486C398857149CA5C5 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9A1E44DD7B038D7561AEFEA2 /* models */,
+				B5400ABDE12BF714E1BE8E56 /* store */,
+				8D8833BDC022F58B191A46AE /* widget_entry */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		EA451E51CB2155752B017392 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B47272CADB78CB57191AA815 /* WatchBarWidget */;
+			targetProxy = 35A85AFB18A8B7E814DCFBBB /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin XCBuildConfiguration section */
+		E8A664B426DCB939B812EAF0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				ENABLE_HARDENED_RUNTIME = NO;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		EE021C88C2F80797F2C6EAC5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ENABLE_MODULES = YES;
+				CODE_SIGN_IDENTITY = "-";
+				CODE_SIGN_STYLE = Manual;
+				ENABLE_HARDENED_RUNTIME = NO;
+				MACOSX_DEPLOYMENT_TARGET = 14.0;
+				SDKROOT = macosx;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		1D5C2FB762F375771A3A3372 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WatchBar/WatchBar.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WatchBar/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = local.watchbar.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Debug;
+		};
+		88F166B571FDB93AFB5831EE /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = WatchBar/WatchBar.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WatchBar/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = local.watchbar.app;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+			};
+			name = Release;
+		};
+		3416A1968D2A01FF4DBAA684 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WatchBarWidget/WatchBarWidget.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WatchBarWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = local.watchbar.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		2629E5D2849EFBF5315C28D1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_ENTITLEMENTS = WatchBarWidget/WatchBarWidget.entitlements;
+				CODE_SIGN_IDENTITY = "-";
+				GENERATE_INFOPLIST_FILE = NO;
+				INFOPLIST_FILE = WatchBarWidget/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/../Frameworks @executable_path/../../../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = local.watchbar.app.widget;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		D6CC217727934A074E68F345 /* Build configuration list for PBXProject "WatchBar" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				E8A664B426DCB939B812EAF0 /* Debug */,
+				EE021C88C2F80797F2C6EAC5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		D3ACBE0AEDC735B7C4275A36 /* Build configuration list for PBXNativeTarget "WatchBar" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				1D5C2FB762F375771A3A3372 /* Debug */,
+				88F166B571FDB93AFB5831EE /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		459B061CA79F721F4D829310 /* Build configuration list for PBXNativeTarget "WatchBarWidget" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				3416A1968D2A01FF4DBAA684 /* Debug */,
+				2629E5D2849EFBF5315C28D1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 98F54143AB4E86B28C3AFEE0 /* Project object */;
+}
