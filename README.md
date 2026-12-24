@@ -18,8 +18,9 @@ WatchBar 围绕这两个核心痛点设计：
 
 ## 核心特性
 
-- **全局统一应用列表**：自动按最外层 `.app` 应用包归并主进程及全部嵌套 Helper / Renderer / XPC 子进程，自动过滤系统底层组件，不出现满屏杂乱辅助进程。
-- **多维实时排序**：支持按 `CPU`、`GPU`、`RAM` 或 `手动` 排序。手动模式下可对置顶关注项自由上移、下移，保持常用入口位置固定。
+- **全局统一应用列表**：自动按最外层 `.app` 应用包归并主进程及全部嵌套 Helper / Renderer / XPC 子进程，同时自动发现正在运行的独立第三方 `LaunchDaemon` / `LaunchAgent` 后台守护服务（支持识别 `root` 守护进程的存活状态、内存与 CPU 占用），自动过滤系统底层组件。
+- **紧凑双行布局**：弹窗收窄至约 `324pt`，应用名独占首行，次行紧凑呈现 `RAM` 与 `CPU` 指标，无 GPU 占用或单进程时自动隐藏以减少干扰；底部支持上下拖拽自由调整弹窗高度并自动记忆。
+- **多维实时排序**：顶部紧凑下拉菜单支持按 `CPU`、`GPU`、`RAM`、`名称` 或 `手动` 排序。手动模式下可对置顶关注项自由上移、下移，保持常用入口位置固定。
 - **单核口径 CPU 监测**：通过 `libproc`（`proc_listallpids` + `proc_pid_rusage`）配合 `mach_timebase_info` 精确换算 Apple Silicon 进程 CPU 时间，按单核满载 `100%` 口径计算，与活动监视器一致。
 - **免 root 进程级 GPU 监测**：在 Apple Silicon 上直接通过 IOKit 读取 `AGXDeviceUserClient` 的 `AppUsage.accumulatedGPUTime`，聚合计算各应用实时 Metal GPU 占用率。
 - **物理内存足迹统计**：读取内核 `ri_phys_footprint`，口径贴近系统活动监视器的“内存”列。

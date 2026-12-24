@@ -7,16 +7,20 @@ import OSLog
 import ServiceManagement
 import UserNotifications
 
-/// 单个原始进程的底层采集记录（来自 libproc）。
+/// 单个原始进程的底层采集记录（来自 libproc 或针对 root 守护进程的按需 ps 补采）。
 private struct RawProcessSample {
     let pid: Int32
     let executablePath: String
     let processName: String
+    let isRootOwned: Bool
     let memoryBytes: UInt64
-    let cpuTimeNanoseconds: Double
+    /// 来自 libproc 的累计 CPU 纳秒数（当前用户进程）；root 进程为 nil，改用 directCPUPercent
+    let cpuTimeNanoseconds: Double?
+    /// 来自 `/bin/ps` 的瞬时 CPU 占比（仅用于非当前用户的 root 守护进程）
+    let directCPUPercent: Double?
 }
 
-/// 进程与 GPU 底层扫描工具：直接调用 macOS `libproc` 与 IOKit `AGXDeviceUserClient` 采集资源指标。
+/// 进程、独立后台守护服务与 GPU 底层扫描工具。
 enum ProcessScanner {
     /// 将 Mach 绝对时间刻度换算为纳秒的比例因子（Apple Silicon 上非 1:1，必须换算）。
     private static let machTimeToNanoseconds: Double = {
@@ -45,10 +49,91 @@ enum ProcessScanner {
         return nil
     }
 
-    /// 枚举当前登录用户（`getuid()`）的全部存活进程，读取其路径、物理内存足迹与累计 CPU 时间。
+    /// 扫描 `/Library/LaunchDaemons`、`/Library/LaunchAgents` 与 `~/Library/LaunchAgents`，
+    /// 筛出不属于任何 `.app` 包且非苹果系统的独立第三方后台守护服务。
     ///
+    /// - Returns: 按服务名去重排序后的已注册独立后台服务清单。
+    static func discoverStandaloneLaunchServices() -> [RegisteredLaunchService] {
+        let userAgentsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/LaunchAgents")
+        let searchDirs: [(URL, Bool)] = [
+            (URL(fileURLWithPath: "/Library/LaunchDaemons"), true),
+            (URL(fileURLWithPath: "/Library/LaunchAgents"), false),
+            (userAgentsDir, false)
+        ]
+
+        var byID: [String: RegisteredLaunchService] = [:]
+
+        for (dir, isDaemon) in searchDirs {
+            guard let files = try? FileManager.default.contentsOfDirectory(
+                at: dir,
+                includingPropertiesForKeys: nil,
+                options: [.skipsHiddenFiles]
+            ) else {
+                continue
+            }
+
+            for fileURL in files where fileURL.pathExtension == "plist" {
+                guard let data = try? Data(contentsOf: fileURL),
+                      let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any]
+                else {
+                    continue
+                }
+
+                let label = (plist["Label"] as? String) ?? fileURL.deletingPathExtension().lastPathComponent
+                if label.hasPrefix("com.apple.") { continue }
+
+                var executable = plist["Program"] as? String
+                if executable == nil, let args = plist["ProgramArguments"] as? [String] {
+                    executable = args.first
+                }
+                guard let execPath = executable, !execPath.isEmpty else { continue }
+
+                // 排除系统自带工具、shell 包装器，以及已经归属于某个 `.app` 应用包的辅助项
+                if execPath.hasPrefix("/System/")
+                    || execPath.hasPrefix("/usr/bin/")
+                    || execPath.hasPrefix("/bin/")
+                    || execPath.hasPrefix("/sbin/")
+                    || execPath.hasPrefix("/Library/Apple/")
+                {
+                    continue
+                }
+                if outerAppBundlePath(from: execPath) != nil { continue }
+
+                let processName = URL(fileURLWithPath: execPath).lastPathComponent
+                guard !processName.isEmpty else { continue }
+                let id = "cli:\(processName.lowercased())"
+
+                // 若同进程名存在多处注册，优先保留系统级 Daemon 记录
+                if let existing = byID[id], existing.isSystemDaemon && !isDaemon {
+                    continue
+                }
+                byID[id] = RegisteredLaunchService(
+                    id: id,
+                    label: label,
+                    processName: processName,
+                    executablePath: execPath,
+                    isSystemDaemon: isDaemon,
+                    isRunning: false
+                )
+            }
+        }
+
+        return byID.values.sorted {
+            $0.processName.localizedCaseInsensitiveCompare($1.processName) == .orderedAscending
+        }
+    }
+
+    /// 枚举当前用户进程，并按需识别符合条件的第三方 `root` 守护进程（如 LaunchDaemon 与手动关注的 CLI 进程）。
+    ///
+    /// - Parameters:
+    ///   - trackedProcessNamesLower: 已注册独立后台服务及手动关注 CLI 进程的小写名集合。
+    ///   - queryRootMetricsWithPS: 是否对命中的 root 进程调用一次轻量 `/bin/ps` 补采真实 CPU 与内存。
     /// - Returns: 按 PID 索引的进程采样字典。
-    fileprivate static func captureCurrentUserProcesses() -> [Int32: RawProcessSample] {
+    fileprivate static func captureProcesses(
+        trackedProcessNamesLower: Set<String>,
+        queryRootMetricsWithPS: Bool
+    ) -> [Int32: RawProcessSample] {
         let currentUID = getuid()
 
         // ***** 第一步：通过 proc_listallpids 获取全量 PID 列表（返回值直接为 PID 个数，非字节数） *****
@@ -63,12 +148,19 @@ enum ProcessScanner {
         var result: [Int32: RawProcessSample] = [:]
         result.reserveCapacity(actualCount / 2)
 
+        // 记录命中第三方应用或已注册守护进程的 root PID，供后面单次批量 `/bin/ps` 补采
+        var rootCandidates: [(pid: Int32, path: String, name: String)] = []
         var pathBuffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
 
-        // ***** 第二步：过滤当前用户进程并采集物理内存与 CPU 时间 *****
+        // ***** 第二步：采集当前用户进程，并筛选需要补采的第三方 root 进程 *****
         for index in 0..<actualCount {
             let pid = pids[index]
             if pid <= 0 { continue }
+
+            let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
+            guard pathLen > 0 else { continue }
+            let executablePath = String(cString: pathBuffer)
+            let processName = URL(fileURLWithPath: executablePath).lastPathComponent
 
             var bsdInfo = proc_bsdinfo()
             let bsdSize = proc_pidinfo(
@@ -78,38 +170,98 @@ enum ProcessScanner {
                 &bsdInfo,
                 Int32(MemoryLayout<proc_bsdinfo>.stride)
             )
-            if bsdSize <= 0 || bsdInfo.pbi_uid != currentUID {
-                continue
-            }
 
-            let pathLen = proc_pidpath(pid, &pathBuffer, UInt32(pathBuffer.count))
-            guard pathLen > 0 else { continue }
-            let executablePath = String(cString: pathBuffer)
+            if bsdSize > 0 && bsdInfo.pbi_uid == currentUID {
+                var rusage = rusage_info_v4()
+                let rusageResult = withUnsafeMutablePointer(to: &rusage) { ptr in
+                    ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rebound in
+                        proc_pid_rusage(pid, RUSAGE_INFO_V4, rebound)
+                    }
+                }
+                if rusageResult != 0 { continue }
 
-            var rusage = rusage_info_v4()
-            let rusageResult = withUnsafeMutablePointer(to: &rusage) { ptr in
-                ptr.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { rebound in
-                    proc_pid_rusage(pid, RUSAGE_INFO_V4, rebound)
+                let totalMachTicks = rusage.ri_user_time &+ rusage.ri_system_time
+                let cpuNs = Double(totalMachTicks) * machTimeToNanoseconds
+                result[pid] = RawProcessSample(
+                    pid: pid,
+                    executablePath: executablePath,
+                    processName: processName,
+                    isRootOwned: false,
+                    memoryBytes: rusage.ri_phys_footprint,
+                    cpuTimeNanoseconds: cpuNs,
+                    directCPUPercent: nil
+                )
+            } else {
+                // 非当前用户（通常为 root）：仅保留第三方 LaunchDaemon / 手动关注进程 / 第三方 .app 内部提权组件
+                if isAppleSystemExecutablePath(executablePath) { continue }
+                let isTrackedDaemon = trackedProcessNamesLower.contains(processName.lowercased())
+                let isInsideThirdPartyApp = (outerAppBundlePath(from: executablePath) != nil)
+                if isTrackedDaemon || isInsideThirdPartyApp {
+                    rootCandidates.append((pid: pid, path: executablePath, name: processName))
                 }
             }
-            if rusageResult != 0 {
-                continue
+        }
+
+        // ***** 第三步：对少量命中的第三方 root 进程执行单次轻量 `/bin/ps` 补采 CPU 与 RSS *****
+        if !rootCandidates.isEmpty {
+            let psMetrics = queryRootMetricsWithPS
+                ? capturePSMetrics(for: rootCandidates.map(\.pid))
+                : [:]
+            for item in rootCandidates {
+                let metric = psMetrics[item.pid]
+                result[item.pid] = RawProcessSample(
+                    pid: item.pid,
+                    executablePath: item.path,
+                    processName: item.name,
+                    isRootOwned: true,
+                    memoryBytes: metric?.memoryBytes ?? 0,
+                    cpuTimeNanoseconds: nil,
+                    directCPUPercent: metric?.cpuPercent ?? 0.0
+                )
             }
-
-            let totalMachTicks = rusage.ri_user_time &+ rusage.ri_system_time
-            let cpuNs = Double(totalMachTicks) * machTimeToNanoseconds
-            let processName = URL(fileURLWithPath: executablePath).lastPathComponent
-
-            result[pid] = RawProcessSample(
-                pid: pid,
-                executablePath: executablePath,
-                processName: processName,
-                memoryBytes: rusage.ri_phys_footprint,
-                cpuTimeNanoseconds: cpuNs
-            )
         }
 
         return result
+    }
+
+    /// 针对少量 root 守护进程 PID 调用一次 `/bin/ps -p` 读取 `%cpu` 与 `rss`（系统自带 setuid，免管理员密码）。
+    ///
+    /// - Parameter pids: 需要补采的 PID 列表。
+    /// - Returns: 按 PID 索引的 `(cpuPercent, memoryBytes)` 字典。
+    private static func capturePSMetrics(for pids: [Int32]) -> [Int32: (cpuPercent: Double, memoryBytes: UInt64)] {
+        guard !pids.isEmpty else { return [:] }
+        let pidArg = pids.map(String.init).joined(separator: ",")
+
+        let task = Process()
+        task.executableURL = URL(fileURLWithPath: "/bin/ps")
+        task.arguments = ["-p", pidArg, "-o", "pid=,%cpu=,rss="]
+
+        let pipe = Pipe()
+        task.standardOutput = pipe
+        task.standardError = FileHandle.nullDevice
+
+        do {
+            try task.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            task.waitUntilExit()
+            guard let output = String(data: data, encoding: .utf8) else { return [:] }
+
+            var metrics: [Int32: (Double, UInt64)] = [:]
+            for line in output.split(separator: "\n") {
+                let parts = line.split(whereSeparator: \.isWhitespace)
+                guard parts.count >= 3,
+                      let pid = Int32(parts[0]),
+                      let cpu = Double(parts[1]),
+                      let rssKB = UInt64(parts[2])
+                else {
+                    continue
+                }
+                metrics[pid] = (cpu, rssKB * 1024)
+            }
+            return metrics
+        } catch {
+            return [:]
+        }
     }
 
     /// 通过 IOKit 枚举 `IOAccelerator` 及其 `AGXDeviceUserClient` 子节点，按 PID 汇总累计 Metal GPU 执行时间（纳秒）。
@@ -178,9 +330,17 @@ enum ProcessScanner {
         let digits = rest.prefix { $0.isNumber }
         return Int32(digits)
     }
+
+    private static func isAppleSystemExecutablePath(_ path: String) -> Bool {
+        path.hasPrefix("/System/")
+            || path.hasPrefix("/usr/")
+            || path.hasPrefix("/bin/")
+            || path.hasPrefix("/sbin/")
+            || path.hasPrefix("/Library/Apple/")
+    }
 }
 
-/// 核心全局应用托盘与单进程异常耗电监控引擎。
+/// 核心全局应用托盘、第三方后台守护服务与单进程异常耗电监控引擎。
 @MainActor
 final class ProcessMonitor: ObservableObject {
     @Published var watchedItems: [WatchedItem] = []
@@ -188,8 +348,10 @@ final class ProcessMonitor: ObservableObject {
 
     /// 置顶关注区（包含运行中与已退出置灰项）
     @Published private(set) var watchedSnapshots: [ProcessGroupSnapshot] = []
-    /// 全部未关注的运行中第三方应用（统一展示，不按有无 Dock 图标拆分）
+    /// 全部未关注的运行中第三方应用及独立后台守护进程（统一展示）
     @Published private(set) var otherRunningApps: [ProcessGroupSnapshot] = []
+    /// 磁盘上已注册的全部独立第三方 LaunchDaemon / LaunchAgent（供 `+` 页一键勾选，含未运行项）
+    @Published private(set) var registeredLaunchServices: [RegisteredLaunchService] = []
     /// 当前达到菜单栏显示门槛的异常高占用告警列表
     @Published private(set) var activeAlerts: [HighCPUAlert] = []
     /// 菜单栏多异常轮播时的当前下标
@@ -206,6 +368,8 @@ final class ProcessMonitor: ObservableObject {
     private var previousSamples: [Int32: RawProcessSample] = [:]
     private var previousGPUTimes: [Int32: UInt64] = [:]
     private var previousSampleDate: Date?
+    private var lastRootPSSampleAt: Date = .distantPast
+    private var cachedRootMetrics: [Int32: (cpu: Double, mem: UInt64)] = [:]
 
     // 持续高 CPU 告警追踪（菜单栏显示与系统通知共享计时起点，分别按独立时长门槛触发）
     private var highCPUStartTimes: [String: Date] = [:]
@@ -224,6 +388,7 @@ final class ProcessMonitor: ObservableObject {
 
     init() {
         loadInitialState()
+        refreshRegisteredLaunchServices()
         syncLaunchAtLoginState()
         requestNotificationAuthorization()
         registerWorkspaceObservers()
@@ -277,28 +442,81 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    /// 立即执行一次全量采样（CPU / GPU / RAM）并更新界面与桌面小组件快照。
+    /// 重新扫描磁盘上已注册的独立第三方 LaunchDaemon / LaunchAgent 列表。
+    func refreshRegisteredLaunchServices() {
+        registeredLaunchServices = ProcessScanner.discoverStandaloneLaunchServices()
+    }
+
+    /// 立即执行一次全量采样（CPU / GPU / RAM + 独立后台守护服务）并更新界面与桌面小组件快照。
     ///
     /// - Parameter forceWidgetReload: 是否强制触发 WidgetKit 重载。
     func sampleNow(forceWidgetReload: Bool = false) {
         let now = Date()
-        let currentRaw = ProcessScanner.captureCurrentUserProcesses()
+        if forceWidgetReload {
+            refreshRegisteredLaunchServices()
+        }
+
+        // 汇总所有需要识别的独立守护进程名（已注册 LaunchDaemon/Agent + 用户手动添加的 CLI 进程）
+        var trackedNamesLower = Set(registeredLaunchServices.map { $0.processName.lowercased() })
+        for item in watchedItems where item.kind == .cliProcess {
+            trackedNamesLower.insert((item.processName ?? item.name).lowercased())
+        }
+
+        // 对 root 进程的 `/bin/ps` 补采做节流：面板展开时每 3 秒，收起时每 5 秒（或强制刷新时立即采）
+        let psInterval: TimeInterval = isPopoverOpen ? 3.0 : 5.0
+        let shouldQueryRootPS = forceWidgetReload || now.timeIntervalSince(lastRootPSSampleAt) >= psInterval
+        if shouldQueryRootPS {
+            lastRootPSSampleAt = now
+        }
+
+        let currentRaw = ProcessScanner.captureProcesses(
+            trackedProcessNamesLower: trackedNamesLower,
+            queryRootMetricsWithPS: shouldQueryRootPS
+        )
         let currentGPU = ProcessScanner.capturePerPIDGPUTimeNanoseconds()
         let runningApps = NSWorkspace.shared.runningApplications
 
-        // ***** 第一步：计算本周期每 PID 的 CPU% 与 GPU% *****
+        // ***** 第一步：计算本周期每 PID 的 CPU% 与 GPU%，并复用未到补采周期的 root 指标缓存 *****
         let deltaWallSeconds: Double? = previousSampleDate.map { now.timeIntervalSince($0) }
         var perPIDCPU: [Int32: Double] = [:]
         var perPIDGPU: [Int32: Double] = [:]
+        var effectiveMemoryByPID: [Int32: UInt64] = [:]
+
+        if shouldQueryRootPS {
+            var nextCache: [Int32: (Double, UInt64)] = [:]
+            for (pid, sample) in currentRaw where sample.isRootOwned {
+                nextCache[pid] = (sample.directCPUPercent ?? 0.0, sample.memoryBytes)
+            }
+            cachedRootMetrics = nextCache
+        }
+
+        for (pid, sample) in currentRaw {
+            if sample.isRootOwned {
+                if shouldQueryRootPS {
+                    perPIDCPU[pid] = sample.directCPUPercent ?? 0.0
+                    effectiveMemoryByPID[pid] = sample.memoryBytes
+                } else if let cached = cachedRootMetrics[pid] {
+                    perPIDCPU[pid] = cached.cpu
+                    effectiveMemoryByPID[pid] = cached.mem
+                } else {
+                    perPIDCPU[pid] = 0.0
+                    effectiveMemoryByPID[pid] = 0
+                }
+            } else {
+                effectiveMemoryByPID[pid] = sample.memoryBytes
+                if let dt = deltaWallSeconds, dt > 0.2,
+                   let currNs = sample.cpuTimeNanoseconds,
+                   let prev = previousSamples[pid],
+                   let prevNs = prev.cpuTimeNanoseconds,
+                   sample.executablePath == prev.executablePath {
+                    let deltaCpuNs = max(0.0, currNs - prevNs)
+                    perPIDCPU[pid] = (deltaCpuNs / (dt * 1_000_000_000.0)) * 100.0
+                }
+            }
+        }
 
         if let dt = deltaWallSeconds, dt > 0.2 {
             let dtNs = dt * 1_000_000_000.0
-            for (pid, sample) in currentRaw {
-                if let prev = previousSamples[pid], sample.executablePath == prev.executablePath {
-                    let deltaCpuNs = max(0.0, sample.cpuTimeNanoseconds - prev.cpuTimeNanoseconds)
-                    perPIDCPU[pid] = (deltaCpuNs / dtNs) * 100.0
-                }
-            }
             for (pid, gpuNs) in currentGPU {
                 if let prevGpuNs = previousGPUTimes[pid], gpuNs >= prevGpuNs {
                     perPIDGPU[pid] = (Double(gpuNs - prevGpuNs) / dtNs) * 100.0
@@ -340,7 +558,7 @@ final class ProcessMonitor: ObservableObject {
             appMetaByOuterPath[outerPath] = meta
         }
 
-        // ***** 第三步：将 libproc 进程按外层 `.app` 或 CLI 进程名聚合 *****
+        // ***** 第三步：将底层进程按外层 `.app` 或独立进程名分组聚合 *****
         var groupedByAppPath: [String: [RawProcessSample]] = [:]
         var groupedCLIByName: [String: [RawProcessSample]] = [:]
 
@@ -352,6 +570,13 @@ final class ProcessMonitor: ObservableObject {
                 let key = sample.processName.lowercased()
                 groupedCLIByName[key, default: []].append(sample)
             }
+        }
+
+        // 更新已注册独立 LaunchDaemon / LaunchAgent 的实时存活状态（供 `+` 页展示）
+        registeredLaunchServices = registeredLaunchServices.map { svc in
+            var copy = svc
+            copy.isRunning = !(groupedCLIByName[svc.processName.lowercased()]?.isEmpty ?? true)
+            return copy
         }
 
         let watchedIDSet = Set(watchedItems.map(\.id))
@@ -368,7 +593,7 @@ final class ProcessMonitor: ObservableObject {
             let bundleID = meta?.bundleIdentifier ?? appBundleIdentifier(at: outerPath)
             if let bid = bundleID, isExcludedBundleID(bid) { continue }
 
-            let totalMem = samples.reduce(UInt64(0)) { $0 &+ $1.memoryBytes }
+            let totalMem = samples.reduce(UInt64(0)) { $0 &+ (effectiveMemoryByPID[$1.pid] ?? 0) }
             var totalCPU = 0.0
             var totalGPU = 0.0
             var hottestName: String?
@@ -397,6 +622,7 @@ final class ProcessMonitor: ObservableObject {
                 processName: nil,
                 isRunning: !pids.isEmpty || primaryPID != nil,
                 isWatched: watchedIDSet.contains(groupID),
+                isRootOwned: false,
                 primaryPID: primaryPID,
                 pids: pids,
                 processCount: max(pids.count, primaryPID == nil ? 0 : 1),
@@ -409,7 +635,7 @@ final class ProcessMonitor: ObservableObject {
             runningAppSnapshotsByPath[outerPath.lowercased()] = snapshot
         }
 
-        // ***** 第四步：构建置顶关注区（含已退出置灰项）与全量其他运行中第三方应用 *****
+        // ***** 第四步：构建置顶关注区（含已退出置灰项）与全部其他运行中应用/独立守护服务 *****
         var rawWatched: [ProcessGroupSnapshot] = []
         var matchedRunningIDs = Set<String>()
 
@@ -439,6 +665,7 @@ final class ProcessMonitor: ObservableObject {
                             processName: nil,
                             isRunning: false,
                             isWatched: true,
+                            isRootOwned: false,
                             primaryPID: nil,
                             pids: [],
                             processCount: 0,
@@ -454,7 +681,7 @@ final class ProcessMonitor: ObservableObject {
             case .cliProcess:
                 let procKey = (item.processName ?? item.name).lowercased()
                 let samples = groupedCLIByName[procKey] ?? []
-                let totalMem = samples.reduce(UInt64(0)) { $0 &+ $1.memoryBytes }
+                let totalMem = samples.reduce(UInt64(0)) { $0 &+ (effectiveMemoryByPID[$1.pid] ?? 0) }
                 var totalCPU = 0.0
                 var totalGPU = 0.0
                 for s in samples {
@@ -462,6 +689,8 @@ final class ProcessMonitor: ObservableObject {
                     totalGPU += perPIDGPU[s.pid] ?? 0.0
                 }
                 let pids = samples.map(\.pid).sorted()
+                let isRoot = !samples.isEmpty && samples.allSatisfy(\.isRootOwned)
+                matchedRunningIDs.insert(item.id)
                 rawWatched.append(
                     ProcessGroupSnapshot(
                         id: item.id,
@@ -472,6 +701,7 @@ final class ProcessMonitor: ObservableObject {
                         processName: item.processName ?? item.name,
                         isRunning: !pids.isEmpty,
                         isWatched: true,
+                        isRootOwned: isRoot,
                         primaryPID: pids.first,
                         pids: pids,
                         processCount: pids.count,
@@ -485,17 +715,54 @@ final class ProcessMonitor: ObservableObject {
             }
         }
 
-        let rawOthers = runningAppSnapshotsByPath.values.filter {
+        // 未关注的运行中项 = 全部未关注运行中第三方 `.app` + 全部未关注的运行中独立第三方 LaunchDaemon / LaunchAgent
+        var rawOthers: [ProcessGroupSnapshot] = runningAppSnapshotsByPath.values.filter {
             $0.isRunning && !matchedRunningIDs.contains($0.id) && !watchedIDSet.contains($0.id)
         }
 
-        // ***** 第五步：执行单进程异常高 CPU 哨兵检测（含菜单栏时长与通知独立时长） *****
+        for svc in registeredLaunchServices where svc.isRunning {
+            guard !watchedIDSet.contains(svc.id) && !matchedRunningIDs.contains(svc.id) else { continue }
+            let samples = groupedCLIByName[svc.processName.lowercased()] ?? []
+            guard !samples.isEmpty else { continue }
+            let totalMem = samples.reduce(UInt64(0)) { $0 &+ (effectiveMemoryByPID[$1.pid] ?? 0) }
+            var totalCPU = 0.0
+            var totalGPU = 0.0
+            for s in samples {
+                totalCPU += perPIDCPU[s.pid] ?? 0.0
+                totalGPU += perPIDGPU[s.pid] ?? 0.0
+            }
+            let pids = samples.map(\.pid).sorted()
+            let isRoot = samples.allSatisfy(\.isRootOwned)
+            rawOthers.append(
+                ProcessGroupSnapshot(
+                    id: svc.id,
+                    name: svc.processName,
+                    kind: .cliProcess,
+                    bundleIdentifier: nil,
+                    appPath: nil,
+                    processName: svc.processName,
+                    isRunning: true,
+                    isWatched: false,
+                    isRootOwned: isRoot,
+                    primaryPID: pids.first,
+                    pids: pids,
+                    processCount: pids.count,
+                    memoryBytes: totalMem,
+                    cpuPercent: totalCPU,
+                    gpuPercent: totalGPU,
+                    hottestProcessName: svc.processName,
+                    hottestProcessCPU: totalCPU
+                )
+            )
+        }
+
+        // ***** 第五步：执行单进程异常高 CPU 哨兵检测（含菜单栏时长与通知独立时长，覆盖第三方 root 守护进程） *****
         var alertCandidates: [ProcessGroupSnapshot] = Array(runningAppSnapshotsByPath.values)
         for (cliKey, samples) in groupedCLIByName {
             guard let first = samples.first, !isAppleSystemPath(first.executablePath) else { continue }
             var totalCPU = 0.0
             var totalGPU = 0.0
-            let totalMem = samples.reduce(UInt64(0)) { $0 &+ $1.memoryBytes }
+            let totalMem = samples.reduce(UInt64(0)) { $0 &+ (effectiveMemoryByPID[$1.pid] ?? 0) }
             for s in samples {
                 totalCPU += perPIDCPU[s.pid] ?? 0.0
                 totalGPU += perPIDGPU[s.pid] ?? 0.0
@@ -511,6 +778,7 @@ final class ProcessMonitor: ObservableObject {
                         processName: first.processName,
                         isRunning: true,
                         isWatched: watchedIDSet.contains("cli:\(cliKey)"),
+                        isRootOwned: samples.allSatisfy(\.isRootOwned),
                         primaryPID: first.pid,
                         pids: samples.map(\.pid),
                         processCount: samples.count,
@@ -526,9 +794,8 @@ final class ProcessMonitor: ObservableObject {
 
         let newAlerts = evaluateHighCPUAlerts(candidates: alertCandidates, now: now)
 
-        // 应用用户选择的排序规则并发布界面状态
-        watchedSnapshots = sortWatchedSnapshots(rawWatched, by: settings.sortOption)
-        otherRunningApps = sortRunningSnapshots(Array(rawOthers), by: settings.sortOption)
+        watchedSnapshots = Self.sortWatched(rawWatched, by: settings.sortOption)
+        otherRunningApps = Self.sortRunning(rawOthers, by: settings.sortOption)
         activeAlerts = newAlerts
         lastUpdated = now
 
@@ -556,23 +823,15 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    /// 按当前选定维度对未关注的运行中应用排序（手动模式下默认按内存降序以保持列表规整）。
+    /// 按当前选定维度对未关注的运行中应用与守护进程排序（手动模式下默认按内存降序以保持列表规整）。
     ///
     /// - Parameters:
-    ///   - items: 运行中应用快照数组。
+    ///   - items: 运行中应用/服务快照数组。
     ///   - option: 目标排序维度。
     /// - Returns: 排序后的快照数组。
     static func sortRunning(_ items: [ProcessGroupSnapshot], by option: SortOption) -> [ProcessGroupSnapshot] {
         let effectiveOption: SortOption = (option == .manual) ? .ram : option
         return items.sorted { compareResourceMetric($0, $1, by: effectiveOption) }
-    }
-
-    private func sortWatchedSnapshots(_ items: [ProcessGroupSnapshot], by option: SortOption) -> [ProcessGroupSnapshot] {
-        Self.sortWatched(items, by: option)
-    }
-
-    private func sortRunningSnapshots(_ items: [ProcessGroupSnapshot], by option: SortOption) -> [ProcessGroupSnapshot] {
-        Self.sortRunning(items, by: option)
     }
 
     private static func compareResourceMetric(_ lhs: ProcessGroupSnapshot, _ rhs: ProcessGroupSnapshot, by option: SortOption) -> Bool {
@@ -601,15 +860,17 @@ final class ProcessMonitor: ObservableObject {
             if abs(lhs.cpuPercent - rhs.cpuPercent) > 0.05 {
                 return lhs.cpuPercent > rhs.cpuPercent
             }
+        case .name:
+            return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
         }
         return lhs.name.localizedCaseInsensitiveCompare(rhs.name) == .orderedAscending
     }
 
     // ***** 关注列表、手动排序与设置管理 *****
 
-    /// 切换指定应用的关注状态（置顶/取消置顶）。
+    /// 切换指定应用或守护进程的关注状态（置顶/取消置顶）。
     ///
-    /// - Parameter snapshot: 目标应用快照。
+    /// - Parameter snapshot: 目标应用或服务快照。
     func toggleWatch(_ snapshot: ProcessGroupSnapshot) {
         if watchedItems.contains(where: { $0.id == snapshot.id }) {
             removeFromWatchlist(id: snapshot.id)
@@ -618,9 +879,9 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    /// 将某个应用快照加入置顶关注列表。
+    /// 将某个应用或服务快照加入置顶关注列表。
     ///
-    /// - Parameter snapshot: 当前运行中的应用快照。
+    /// - Parameter snapshot: 当前运行中的应用或服务快照。
     func addToWatchlist(_ snapshot: ProcessGroupSnapshot) {
         guard !watchedItems.contains(where: { $0.id == snapshot.id }) else { return }
         let item: WatchedItem
@@ -643,6 +904,13 @@ final class ProcessMonitor: ObservableObject {
         sampleNow(forceWidgetReload: true)
     }
 
+    /// 将已注册的独立第三方 LaunchDaemon / LaunchAgent 加入置顶关注列表（即使当前未运行）。
+    ///
+    /// - Parameter service: 扫描到的已注册后台服务。
+    func addRegisteredServiceToWatchlist(_ service: RegisteredLaunchService) {
+        addCLIProcessToWatchlist(processName: service.processName, displayName: service.processName)
+    }
+
     /// 通过 `.app` 文件路径将任意已安装应用加入关注列表（即使当前未运行）。
     ///
     /// - Parameter appURL: 用户通过访达选择的 `.app` 路径。
@@ -657,10 +925,10 @@ final class ProcessMonitor: ObservableObject {
         sampleNow(forceWidgetReload: true)
     }
 
-    /// 添加命令行后台进程到关注列表。
+    /// 添加命令行或守护进程到关注列表。
     ///
     /// - Parameters:
-    ///   - processName: 进程名（如 `"ollama"`）。
+    ///   - processName: 进程名（如 `"ollama"`、`"frpc"`）。
     ///   - displayName: 可选展示名称。
     func addCLIProcessToWatchlist(processName: String, displayName: String? = nil) {
         let trimmed = processName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -718,9 +986,10 @@ final class ProcessMonitor: ObservableObject {
         update(&settings)
         settings.menuBarAlertDurationSeconds = max(5, settings.menuBarAlertDurationSeconds)
         settings.notificationDurationSeconds = max(10, settings.notificationDurationSeconds)
+        settings.panelListHeight = min(760.0, max(220.0, settings.panelListHeight))
         persistState()
-        watchedSnapshots = sortWatchedSnapshots(watchedSnapshots, by: settings.sortOption)
-        otherRunningApps = sortRunningSnapshots(otherRunningApps, by: settings.sortOption)
+        watchedSnapshots = Self.sortWatched(watchedSnapshots, by: settings.sortOption)
+        otherRunningApps = Self.sortRunning(otherRunningApps, by: settings.sortOption)
         updateCarouselTimerState()
         sampleNow(forceWidgetReload: false)
     }
@@ -793,14 +1062,15 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    /// 优雅退出指定应用或进程组。
+    /// 优雅退出指定应用或当前用户的后台进程。
     ///
     /// - Parameter snapshot: 目标进程组快照。
     func quit(_ snapshot: ProcessGroupSnapshot) {
+        guard !snapshot.isRootOwned else { return }
         terminateGroup(appPath: snapshot.appPath, pids: snapshot.pids, force: false)
     }
 
-    /// 强制结束指定应用或进程组（用于无响应或单核卡死的异常进程）。
+    /// 强制结束指定应用或当前用户的后台进程（用于无响应或单核卡死的异常进程）。
     ///
     /// - Parameters:
     ///   - appPath: 应用包路径（可选）。
@@ -813,7 +1083,7 @@ final class ProcessMonitor: ObservableObject {
     ///
     /// - Parameter snapshot: 目标应用快照。
     func restart(_ snapshot: ProcessGroupSnapshot) {
-        guard let appPath = snapshot.appPath else { return }
+        guard let appPath = snapshot.appPath, !snapshot.isRootOwned else { return }
         terminateGroup(appPath: appPath, pids: snapshot.pids, force: false)
         Task { @MainActor [weak self] in
             for _ in 0..<10 {

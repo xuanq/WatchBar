@@ -1,10 +1,10 @@
 import Foundation
 
-/// 监控项匹配类型：区分常规 `.app` 应用与纯命令行后台进程。
+/// 监控项匹配类型：区分常规 `.app` 应用与独立后台/命令行守护进程。
 enum WatchTargetKind: String, Codable, Hashable {
     /// macOS `.app` 应用包（按外层 `.app` 路径或 Bundle ID 归并主进程与全部 Helper 子进程）
     case application
-    /// 纯命令行守护进程（按可执行文件名匹配，如 `ollama`、`frpc`）
+    /// 独立后台或命令行守护进程（如 `LaunchDaemon`、`LaunchAgent`、`ollama`、`frpc`）
     case cliProcess
 }
 
@@ -13,6 +13,7 @@ enum SortOption: String, Codable, CaseIterable, Identifiable {
     case cpu
     case gpu
     case ram
+    case name
     case manual
 
     var id: String { rawValue }
@@ -22,6 +23,7 @@ enum SortOption: String, Codable, CaseIterable, Identifiable {
         case .cpu: return "CPU"
         case .gpu: return "GPU"
         case .ram: return "RAM"
+        case .name: return "名称"
         case .manual: return "手动"
         }
     }
@@ -81,6 +83,17 @@ enum MenuBarAlertDisplay: String, Codable, CaseIterable, Identifiable {
     }
 }
 
+/// 磁盘上已注册的独立第三方 LaunchDaemon / LaunchAgent 描述。
+struct RegisteredLaunchService: Identifiable, Hashable {
+    /// 对应 `WatchedItem.cliProcess` 的稳定 ID（`cli:<可执行文件名小写>`）
+    let id: String
+    let label: String
+    let processName: String
+    let executablePath: String
+    let isSystemDaemon: Bool
+    var isRunning: Bool
+}
+
 /// 用户置顶关注的应用或命令行进程配置。
 struct WatchedItem: Identifiable, Codable, Hashable {
     let id: String
@@ -109,7 +122,7 @@ struct WatchedItem: Identifiable, Codable, Hashable {
         )
     }
 
-    /// 为命令行后台进程构造稳定的监控项配置。
+    /// 为命令行或 LaunchDaemon 守护进程构造稳定的监控项配置。
     ///
     /// - Parameters:
     ///   - processName: 可执行文件名（如 `"ollama"`）。
@@ -129,7 +142,7 @@ struct WatchedItem: Identifiable, Codable, Hashable {
     }
 }
 
-/// 单个应用或进程组的实时资源快照（已聚合全部 Helper 子进程）。
+/// 单个应用或守护进程组的实时资源快照（已聚合全部 Helper 子进程）。
 struct ProcessGroupSnapshot: Identifiable, Codable, Hashable {
     let id: String
     var name: String
@@ -139,6 +152,8 @@ struct ProcessGroupSnapshot: Identifiable, Codable, Hashable {
     var processName: String?
     var isRunning: Bool
     var isWatched: Bool
+    /// 是否为 `root`（UID 0）运行的系统级守护进程
+    var isRootOwned: Bool
     var primaryPID: Int32?
     var pids: [Int32]
     var processCount: Int
@@ -168,12 +183,14 @@ struct HighCPUAlert: Identifiable, Codable, Hashable {
     var hottestProcessName: String?
 }
 
-/// 用户可调监控、排序、菜单栏展现与告警参数（向后兼容旧版配置反序列化）。
+/// 用户可调监控、排序、弹窗高度、菜单栏展现与告警参数（向后兼容旧版配置反序列化）。
 struct MonitorSettings: Codable, Hashable {
     /// 列表排序维度（默认按 CPU 降序）
     var sortOption: SortOption = .cpu
     /// 是否将关注应用置顶显示
     var pinWatchedOnTop: Bool = true
+    /// 下拉弹窗列表区域高度（支持底部拖拽调整并持久化，范围 220～760pt）
+    var panelListHeight: Double = 440.0
     /// 菜单栏正常态显示样式（默认极简图标）
     var menuBarIdleStyle: MenuBarIdleStyle = .iconOnly
     /// 多个高占用应用时的菜单栏排版方式（默认轮播）
@@ -199,6 +216,8 @@ struct MonitorSettings: Codable, Hashable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         sortOption = try c.decodeIfPresent(SortOption.self, forKey: .sortOption) ?? .cpu
         pinWatchedOnTop = try c.decodeIfPresent(Bool.self, forKey: .pinWatchedOnTop) ?? true
+        let rawHeight = try c.decodeIfPresent(Double.self, forKey: .panelListHeight) ?? 440.0
+        panelListHeight = min(760.0, max(220.0, rawHeight))
         menuBarIdleStyle = try c.decodeIfPresent(MenuBarIdleStyle.self, forKey: .menuBarIdleStyle) ?? .iconOnly
         menuBarAlertLayout = try c.decodeIfPresent(MenuBarAlertLayout.self, forKey: .menuBarAlertLayout) ?? .carousel
         menuBarAlertDisplay = try c.decodeIfPresent(MenuBarAlertDisplay.self, forKey: .menuBarAlertDisplay) ?? .nameAndPercent
@@ -251,15 +270,15 @@ struct WidgetSnapshot: Codable, Hashable {
 
 /// 资源数值格式化工具。
 enum ResourceFormatter {
-    /// 将字节数格式化为紧凑易读的内存字符串（如 `"184 MB"`、`"1.5 GB"`）。
+    /// 将字节数格式化为紧凑易读的内存字符串（如 `"184M"`、`"1.5G"`）。
     ///
     /// - Parameter bytes: 物理内存字节数。
     /// - Returns: 格式化后的内存文本。
     ///
     /// Examples:
-    /// - `ResourceFormatter.memory(0)` -> `"0 MB"`
-    /// - `ResourceFormatter.memory(256 * 1024 * 1024)` -> `"256 MB"`
-    /// - `ResourceFormatter.memory(1_610_612_736)` -> `"1.5 GB"`
+    /// - `ResourceFormatter.memory(0)` -> `"0M"`
+    /// - `ResourceFormatter.memory(256 * 1024 * 1024)` -> `"256M"`
+    /// - `ResourceFormatter.memory(1_610_612_736)` -> `"1.5G"`
     static func memory(_ bytes: UInt64) -> String {
         let mb = Double(bytes) / (1024.0 * 1024.0)
         if mb >= 1024.0 {
