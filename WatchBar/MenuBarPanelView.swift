@@ -9,12 +9,47 @@ private enum PanelPage {
     case settings
 }
 
-/// WatchBar 菜单栏主面板视图：紧凑双行托盘列表、排序下拉菜单、左键打开与右键管理、底部拖拽调高度。
+/// 置顶关注区的拖拽重排代理：在拖拽悬停时展示插入提示，松手后持久化新顺序。
+private struct WatchedReorderDropDelegate: DropDelegate {
+    let targetID: String
+    @Binding var draggingID: String?
+    @Binding var dropTargetID: String?
+    let onCommit: (String, String) -> Void
+
+    func dropEntered(info: DropInfo) {
+        guard let sourceID = draggingID, sourceID != targetID else { return }
+        dropTargetID = targetID
+    }
+
+    func dropExited(info: DropInfo) {
+        if dropTargetID == targetID {
+            dropTargetID = nil
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? {
+        DropProposal(operation: .move)
+    }
+
+    func performDrop(info: DropInfo) -> Bool {
+        defer {
+            draggingID = nil
+            dropTargetID = nil
+        }
+        guard let sourceID = draggingID, sourceID != targetID else { return false }
+        onCommit(sourceID, targetID)
+        return true
+    }
+}
+
+/// WatchBar 菜单栏主面板视图：自适应紧凑宽度、拖拽手动排序、自由勾选显示指标、底部拖拽调高度。
 struct MenuBarPanelView: View {
     @ObservedObject var monitor: ProcessMonitor
     @State private var currentPage: PanelPage = .main
     @State private var searchText: String = ""
     @State private var hoveredRowID: String?
+    @State private var draggingWatchedID: String?
+    @State private var dropTargetID: String?
     @State private var cliProcessName: String = ""
     @State private var cliDisplayName: String = ""
 
@@ -25,6 +60,20 @@ struct MenuBarPanelView: View {
 
     private let minListHeight: CGFloat = 220
     private let maxListHeight: CGFloat = 760
+
+    /// 按当前勾选的显示指标数量分档确定面板宽度（上限 320pt，避免随应用名变化抖动）。
+    private var panelWidth: CGFloat {
+        let mainWidth: CGFloat
+        switch monitor.settings.visibleMetricCount {
+        case 0...2:
+            mainWidth = 260
+        case 3:
+            mainWidth = 288
+        default:
+            mainWidth = 320
+        }
+        return currentPage == .main ? mainWidth : max(mainWidth, 304)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -40,7 +89,7 @@ struct MenuBarPanelView: View {
                 settingsView
             }
         }
-        .frame(width: 324)
+        .frame(width: panelWidth)
         .onAppear {
             liveListHeight = CGFloat(monitor.settings.panelListHeight)
             monitor.setPopoverOpen(true)
@@ -50,6 +99,8 @@ struct MenuBarPanelView: View {
                 NSCursor.pop()
                 isHoveringResizeHandle = false
             }
+            draggingWatchedID = nil
+            dropTargetID = nil
             monitor.setPopoverOpen(false)
             currentPage = .main
             searchText = ""
@@ -59,7 +110,7 @@ struct MenuBarPanelView: View {
     // ***** 顶部导航栏 *****
 
     private var headerBar: some View {
-        HStack(spacing: 7) {
+        HStack(spacing: 6) {
             if currentPage != .main {
                 Button {
                     currentPage = .main
@@ -72,27 +123,29 @@ struct MenuBarPanelView: View {
 
             Text(pageTitle)
                 .font(.system(size: 13, weight: .semibold))
+                .lineLimit(1)
 
             if currentPage == .main {
-                Text("\(monitor.totalRunningAppsCount) 运行中")
-                    .font(.system(size: 10, weight: .medium))
+                Text("\(monitor.totalRunningAppsCount)")
+                    .font(.system(size: 10, weight: .medium, design: .monospaced))
                     .foregroundStyle(.secondary)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1.5)
                     .background(Color.primary.opacity(0.07), in: Capsule())
+                    .help("当前共 \(monitor.totalRunningAppsCount) 个第三方应用或后台服务运行中")
 
                 if monitor.hasStoppedWatchedService {
                     let offlineCount = monitor.totalWatchedCount - monitor.runningWatchedCount
-                    Text("\(offlineCount) 离线")
-                        .font(.system(size: 10, weight: .medium))
+                    Text("\(offlineCount)离线")
+                        .font(.system(size: 9.5, weight: .medium))
                         .foregroundStyle(.orange)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1.5)
                         .background(Color.orange.opacity(0.14), in: Capsule())
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 4)
 
             if currentPage == .main {
                 iconButton(systemName: "arrow.clockwise", help: "立即刷新并同步桌面小组件") {
@@ -105,13 +158,13 @@ struct MenuBarPanelView: View {
                     monitor.sampleNow(forceWidgetReload: false)
                     currentPage = .addCustom
                 }
-                iconButton(systemName: "gearshape", help: "监控、排序与告警设置") {
+                iconButton(systemName: "gearshape", help: "监控、指标与告警设置") {
                     currentPage = .settings
                 }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.horizontal, 11)
+        .padding(.vertical, 8)
     }
 
     private var pageTitle: String {
@@ -128,11 +181,11 @@ struct MenuBarPanelView: View {
         VStack(spacing: 0) {
             // 搜索框 + 紧凑排序下拉菜单
             HStack(spacing: 6) {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "magnifyingglass")
-                        .font(.system(size: 11))
+                        .font(.system(size: 10.5))
                         .foregroundStyle(.tertiary)
-                    TextField("搜索应用或服务…", text: $searchText)
+                    TextField("搜索…", text: $searchText)
                         .textFieldStyle(.plain)
                         .font(.system(size: 11))
                     if !searchText.isEmpty {
@@ -152,10 +205,9 @@ struct MenuBarPanelView: View {
 
                 sortDropdownMenu
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 7)
 
-            // 异常高 CPU 警戒条（仅触发时出现）
             if !monitor.activeAlerts.isEmpty {
                 highCPUAlertBanner
                     .padding(.bottom, 6)
@@ -163,22 +215,24 @@ struct MenuBarPanelView: View {
 
             Divider()
 
-            // 统一应用与后台服务列表（高度可由底部拖拽条实时调整并持久化记忆）
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
                     let filteredWatched = filterSnapshots(monitor.watchedSnapshots)
                     let filteredOthers = filterSnapshots(monitor.otherRunningApps)
 
                     if !filteredWatched.isEmpty {
-                        sectionHeader(title: "置顶关注", count: filteredWatched.count)
+                        sectionHeader(
+                            title: monitor.settings.sortOption == .manual ? "置顶关注 · 可拖拽" : "置顶关注",
+                            count: filteredWatched.count
+                        )
                         ForEach(filteredWatched) { item in
-                            appTrayRow(item)
+                            watchedDraggableRow(item)
                         }
                     }
 
                     if !filteredOthers.isEmpty {
                         sectionHeader(
-                            title: filteredWatched.isEmpty ? "运行中的应用与服务" : "其他运行中",
+                            title: filteredWatched.isEmpty ? "运行中" : "其他运行中",
                             count: filteredOthers.count
                         )
                         .padding(.top, filteredWatched.isEmpty ? 0 : 6)
@@ -189,20 +243,19 @@ struct MenuBarPanelView: View {
                     }
 
                     if filteredWatched.isEmpty && filteredOthers.isEmpty {
-                        Text(searchText.isEmpty ? "当前未检测到运行中的第三方应用或服务" : "没有匹配的应用或服务")
+                        Text(searchText.isEmpty ? "当前未检测到运行中的第三方应用" : "没有匹配项")
                             .font(.system(size: 11))
                             .foregroundStyle(.secondary)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 28)
                     }
                 }
-                .padding(.vertical, 6)
+                .padding(.vertical, 5)
             }
             .frame(height: liveListHeight)
 
             Divider()
 
-            // 底部提示栏 + 可拖拽高度调节手柄
             bottomBarWithResizeHandle
         }
     }
@@ -224,14 +277,14 @@ struct MenuBarPanelView: View {
         } label: {
             HStack(spacing: 3) {
                 Image(systemName: "arrow.up.arrow.down")
-                    .font(.system(size: 10))
+                    .font(.system(size: 9.5))
                 Text(monitor.settings.sortOption.label)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 10.5, weight: .medium))
                 Image(systemName: "chevron.down")
-                    .font(.system(size: 8, weight: .semibold))
+                    .font(.system(size: 7.5, weight: .semibold))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 8)
+            .padding(.horizontal, 7)
             .padding(.vertical, 4)
             .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 6))
         }
@@ -246,7 +299,7 @@ struct MenuBarPanelView: View {
     private var highCPUAlertBanner: some View {
         VStack(alignment: .leading, spacing: 5) {
             ForEach(monitor.activeAlerts) { alert in
-                HStack(spacing: 7) {
+                HStack(spacing: 6) {
                     Image(systemName: "flame.fill")
                         .foregroundStyle(.red)
                         .font(.system(size: 11))
@@ -257,7 +310,7 @@ struct MenuBarPanelView: View {
                                 .font(.system(size: 11, weight: .semibold))
                                 .lineLimit(1)
                             Text(ResourceFormatter.cpu(alert.cpuPercent))
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
                                 .foregroundStyle(.red)
                         }
                         Text("持续 \(ResourceFormatter.duration(alert.durationSeconds))")
@@ -265,7 +318,7 @@ struct MenuBarPanelView: View {
                             .foregroundStyle(.secondary)
                     }
 
-                    Spacer(minLength: 4)
+                    Spacer(minLength: 2)
 
                     Button("强退") {
                         monitor.forceQuit(appPath: alert.appPath, pids: alert.pids)
@@ -280,7 +333,7 @@ struct MenuBarPanelView: View {
                     .buttonStyle(.bordered)
                     .controlSize(.mini)
                 }
-                .padding(.horizontal, 9)
+                .padding(.horizontal, 8)
                 .padding(.vertical, 6)
                 .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 7))
                 .overlay(
@@ -289,21 +342,51 @@ struct MenuBarPanelView: View {
                 )
             }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 9)
     }
 
-    // ***** 双行紧凑托盘行（名称在上，指标在下；GPU 为 0 或单进程时自动弱化/隐藏） *****
+    // ***** 置顶关注行（支持拖拽排序与放置提示线） *****
+
+    private func watchedDraggableRow(_ item: ProcessGroupSnapshot) -> some View {
+        VStack(spacing: 0) {
+            if dropTargetID == item.id {
+                Capsule()
+                    .fill(Color.accentColor)
+                    .frame(height: 2)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 1)
+            }
+            appTrayRow(item)
+                .opacity(draggingWatchedID == item.id ? 0.35 : 1.0)
+                .onDrag {
+                    draggingWatchedID = item.id
+                    return NSItemProvider(object: item.id as NSString)
+                }
+                .onDrop(
+                    of: [.text],
+                    delegate: WatchedReorderDropDelegate(
+                        targetID: item.id,
+                        draggingID: $draggingWatchedID,
+                        dropTargetID: $dropTargetID
+                    ) { sourceID, targetID in
+                        monitor.reorderWatchedItem(from: sourceID, to: targetID)
+                    }
+                )
+        }
+    }
+
+    // ***** 双行紧凑托盘行（全部指标遵循统一设置开关，长应用名尾部截断 + 悬停显示全名） *****
 
     private func appTrayRow(_ item: ProcessGroupSnapshot) -> some View {
         let isHotCPU = item.isRunning && item.cpuPercent >= monitor.settings.cpuAlertThreshold
         let isHovered = (hoveredRowID == item.id)
+        let hasAnyVisibleMetric = monitor.settings.visibleMetricCount > 0
 
-        return HStack(spacing: 9) {
-            appIconView(appPath: item.appPath, isCLI: item.kind == .cliProcess, size: 24)
+        return HStack(spacing: 8) {
+            appIconView(appPath: item.appPath, isCLI: item.kind == .cliProcess, size: hasAnyVisibleMetric ? 22 : 18)
                 .saturation(item.isRunning ? 1.0 : 0.0)
 
             VStack(alignment: .leading, spacing: 2) {
-                // 第一行：应用/服务名称 + 关注星标 + root 守护标记
                 HStack(spacing: 4) {
                     if item.isWatched {
                         Image(systemName: "star.fill")
@@ -314,20 +397,22 @@ struct MenuBarPanelView: View {
                         .font(.system(size: 12, weight: item.isWatched ? .medium : .regular))
                         .foregroundStyle(item.isRunning ? .primary : .secondary)
                         .lineLimit(1)
+                        .truncationMode(.tail)
                     if item.isRootOwned {
                         Text("root")
                             .font(.system(size: 8, weight: .medium, design: .monospaced))
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)
-                            .padding(.vertical, 1)
+                            .padding(.vertical, 0.5)
                             .background(Color.primary.opacity(0.07), in: Capsule())
                     }
                     Spacer(minLength: 0)
                 }
 
-                // 第二行：紧凑指标行（RAM / CPU 常驻；GPU 为 0 或 1 进程时自动隐藏，按 GPU 排序时微弱展示以利对照）
                 if item.isRunning {
-                    metricsSubtitleLine(item, isHotCPU: isHotCPU)
+                    if hasAnyVisibleMetric {
+                        metricsSubtitleLine(item, isHotCPU: isHotCPU)
+                    }
                 } else {
                     Text(item.appPath != nil ? "未运行 · 点击启动" : "未运行")
                         .font(.system(size: 10))
@@ -335,8 +420,8 @@ struct MenuBarPanelView: View {
                 }
             }
         }
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
+        .padding(.horizontal, 8)
+        .padding(.vertical, hasAnyVisibleMetric ? 5 : 4)
         .background(
             RoundedRectangle(cornerRadius: 7)
                 .fill(
@@ -346,8 +431,9 @@ struct MenuBarPanelView: View {
                 )
         )
         .opacity(item.isRunning ? 1.0 : 0.45)
-        .padding(.horizontal, 6)
+        .padding(.horizontal, 5)
         .contentShape(Rectangle())
+        .help(item.name)
         .onHover { inside in
             hoveredRowID = inside ? item.id : (hoveredRowID == item.id ? nil : hoveredRowID)
         }
@@ -363,27 +449,25 @@ struct MenuBarPanelView: View {
 
     @ViewBuilder
     private func metricsSubtitleLine(_ item: ProcessGroupSnapshot, isHotCPU: Bool) -> some View {
-        let showGPU = item.gpuPercent >= 0.1 || monitor.settings.sortOption == .gpu
-        let isGPUNonZero = item.gpuPercent >= 0.1
         let isHotGPU = item.gpuPercent >= 50.0
-        let showProcessCount = item.processCount > 1
-
-        HStack(spacing: 6) {
-            Text("RAM \(ResourceFormatter.memory(item.memoryBytes))")
-                .foregroundStyle(.secondary)
-
-            Text("CPU \(ResourceFormatter.cpu(item.cpuPercent))")
-                .foregroundStyle(isHotCPU ? .red : .secondary)
-                .fontWeight(isHotCPU ? .semibold : .regular)
-
-            if showGPU {
-                Text("GPU \(ResourceFormatter.gpu(item.gpuPercent))")
-                    .foregroundStyle(
-                        isHotGPU ? Color.orange : (isGPUNonZero ? Color.secondary : Color.secondary.opacity(0.45))
-                    )
+        HStack(spacing: 7) {
+            if monitor.settings.showRAM {
+                Text("RAM \(ResourceFormatter.memory(item.memoryBytes))")
+                    .foregroundStyle(.secondary)
             }
 
-            if showProcessCount {
+            if monitor.settings.showCPU {
+                Text("CPU \(ResourceFormatter.cpu(item.cpuPercent))")
+                    .foregroundStyle(isHotCPU ? .red : .secondary)
+                    .fontWeight(isHotCPU ? .semibold : .regular)
+            }
+
+            if monitor.settings.showGPU {
+                Text("GPU \(ResourceFormatter.gpu(item.gpuPercent))")
+                    .foregroundStyle(isHotGPU ? .orange : .secondary)
+            }
+
+            if monitor.settings.showProcessCount {
                 Text("\(item.processCount)进程")
                     .foregroundStyle(.tertiary)
             }
@@ -459,7 +543,7 @@ struct MenuBarPanelView: View {
                 .foregroundStyle(.tertiary)
             Spacer()
         }
-        .padding(.horizontal, 14)
+        .padding(.horizontal, 12)
         .padding(.vertical, 2)
     }
 
@@ -468,7 +552,7 @@ struct MenuBarPanelView: View {
     private var bottomBarWithResizeHandle: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("左键打开 · 右键管理与关注")
+                Text("左键打开 · 右键管理")
                     .font(.system(size: 9.5))
                     .foregroundStyle(.tertiary)
                 Spacer()
@@ -476,15 +560,14 @@ struct MenuBarPanelView: View {
                     .font(.system(size: 9.5, design: .monospaced))
                     .foregroundStyle(.tertiary)
             }
-            .padding(.horizontal, 12)
+            .padding(.horizontal, 11)
             .padding(.top, 5)
             .padding(.bottom, 2)
 
-            // 底部高度拖拽手柄：上下拖动实时缩放列表高度并持久化记忆
             ZStack {
                 Capsule()
                     .fill(Color.primary.opacity(isHoveringResizeHandle ? 0.36 : 0.16))
-                    .frame(width: 38, height: 3.5)
+                    .frame(width: 36, height: 3.5)
             }
             .frame(maxWidth: .infinity)
             .frame(height: 12)
@@ -607,11 +690,48 @@ struct MenuBarPanelView: View {
         .frame(maxHeight: 460)
     }
 
-    // ***** 子页面：菜单栏展示与异常耗电告警设置 *****
+    // ***** 子页面：列表指标、菜单栏展示与异常耗电告警设置 *****
 
     private var settingsView: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 13) {
+                // 列表显示指标开关
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("列表显示指标")
+                        .font(.system(size: 12, weight: .semibold))
+
+                    LazyVGrid(
+                        columns: [GridItem(.flexible()), GridItem(.flexible())],
+                        alignment: .leading,
+                        spacing: 6
+                    ) {
+                        Toggle("RAM（内存）", isOn: Binding(
+                            get: { monitor.settings.showRAM },
+                            set: { v in monitor.updateSettings { $0.showRAM = v } }
+                        ))
+                        Toggle("CPU", isOn: Binding(
+                            get: { monitor.settings.showCPU },
+                            set: { v in monitor.updateSettings { $0.showCPU = v } }
+                        ))
+                        Toggle("GPU", isOn: Binding(
+                            get: { monitor.settings.showGPU },
+                            set: { v in monitor.updateSettings { $0.showGPU = v } }
+                        ))
+                        Toggle("进程数", isOn: Binding(
+                            get: { monitor.settings.showProcessCount },
+                            set: { v in monitor.updateSettings { $0.showProcessCount = v } }
+                        ))
+                    }
+                    .font(.system(size: 11))
+
+                    Text("未勾选 GPU 且未按 GPU 排序时将自动跳过 GPU 采样以节约性能；异常 CPU 哨兵始终在后台运行。")
+                        .font(.system(size: 9.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                Divider()
+
+                // 菜单栏展现设置
                 VStack(alignment: .leading, spacing: 8) {
                     Text("菜单栏展示")
                         .font(.system(size: 12, weight: .semibold))
@@ -629,7 +749,7 @@ struct MenuBarPanelView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 136)
+                        .frame(width: 132)
                     }
 
                     HStack {
@@ -645,7 +765,7 @@ struct MenuBarPanelView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 136)
+                        .frame(width: 132)
                     }
 
                     HStack {
@@ -661,12 +781,13 @@ struct MenuBarPanelView: View {
                             }
                         }
                         .labelsHidden()
-                        .frame(width: 136)
+                        .frame(width: 132)
                     }
                 }
 
                 Divider()
 
+                // 单进程异常耗电哨兵
                 VStack(alignment: .leading, spacing: 8) {
                     Text("异常 CPU 耗电哨兵")
                         .font(.system(size: 12, weight: .semibold))
@@ -759,7 +880,7 @@ struct MenuBarPanelView: View {
                 Divider()
 
                 HStack {
-                    Text("WatchBar v1.2")
+                    Text("WatchBar v1.3")
                         .font(.system(size: 10))
                         .foregroundStyle(.tertiary)
                     Spacer()

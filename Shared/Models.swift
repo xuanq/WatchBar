@@ -197,6 +197,11 @@ struct MonitorSettings: Codable, Hashable {
     var menuBarAlertLayout: MenuBarAlertLayout = .carousel
     /// 菜单栏高占用告警时的内容形式（默认应用名 + 占比）
     var menuBarAlertDisplay: MenuBarAlertDisplay = .nameAndPercent
+    /// 列表显示指标开关（默认仅显示 RAM 与 CPU；未开启 GPU 且未按 GPU 排序时跳过 IOKit 采样以节约性能）
+    var showRAM: Bool = true
+    var showCPU: Bool = true
+    var showGPU: Bool = false
+    var showProcessCount: Bool = false
     /// 单应用/进程 CPU 告警阈值（单核口径，默认 80%）
     var cpuAlertThreshold: Double = 80.0
     /// 菜单栏动态显示高占用应用的持续时长门槛（下限 5 秒，默认 5 秒）
@@ -210,6 +215,16 @@ struct MonitorSettings: Codable, Hashable {
     /// 不触发 CPU 告警的应用/进程分组 ID
     var ignoredCPUAlertIDs: [String] = []
 
+    /// 当前在列表中启用展示的指标数量（用于计算稳定的自适应弹窗宽度档位）。
+    var visibleMetricCount: Int {
+        [showRAM, showCPU, showGPU, showProcessCount].filter { $0 }.count
+    }
+
+    /// 是否需要执行 IOKit 进程级 GPU 采集（仅在展示 GPU 或按 GPU 排序时开启，否则跳过以省电）。
+    var shouldSampleGPU: Bool {
+        showGPU || sortOption == .gpu
+    }
+
     init() {}
 
     init(from decoder: Decoder) throws {
@@ -221,6 +236,10 @@ struct MonitorSettings: Codable, Hashable {
         menuBarIdleStyle = try c.decodeIfPresent(MenuBarIdleStyle.self, forKey: .menuBarIdleStyle) ?? .iconOnly
         menuBarAlertLayout = try c.decodeIfPresent(MenuBarAlertLayout.self, forKey: .menuBarAlertLayout) ?? .carousel
         menuBarAlertDisplay = try c.decodeIfPresent(MenuBarAlertDisplay.self, forKey: .menuBarAlertDisplay) ?? .nameAndPercent
+        showRAM = try c.decodeIfPresent(Bool.self, forKey: .showRAM) ?? true
+        showCPU = try c.decodeIfPresent(Bool.self, forKey: .showCPU) ?? true
+        showGPU = try c.decodeIfPresent(Bool.self, forKey: .showGPU) ?? false
+        showProcessCount = try c.decodeIfPresent(Bool.self, forKey: .showProcessCount) ?? false
         cpuAlertThreshold = try c.decodeIfPresent(Double.self, forKey: .cpuAlertThreshold) ?? 80.0
         menuBarAlertDurationSeconds = max(5, try c.decodeIfPresent(Int.self, forKey: .menuBarAlertDurationSeconds) ?? 5)
         notificationDurationSeconds = max(10, try c.decodeIfPresent(Int.self, forKey: .notificationDurationSeconds) ?? 60)

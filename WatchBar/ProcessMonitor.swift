@@ -473,7 +473,11 @@ final class ProcessMonitor: ObservableObject {
             trackedProcessNamesLower: trackedNamesLower,
             queryRootMetricsWithPS: shouldQueryRootPS
         )
-        let currentGPU = ProcessScanner.capturePerPIDGPUTimeNanoseconds()
+        // 仅当用户勾选展示 GPU 或按 GPU 排序时才执行 IOKit 扫描；否则跳过以节约 CPU 与内核开销
+        let shouldSampleGPU = settings.shouldSampleGPU
+        let currentGPU: [Int32: UInt64] = shouldSampleGPU
+            ? ProcessScanner.capturePerPIDGPUTimeNanoseconds()
+            : [:]
         let runningApps = NSWorkspace.shared.runningApplications
 
         // ***** 第一步：计算本周期每 PID 的 CPU% 与 GPU%，并复用未到补采周期的 root 指标缓存 *****
@@ -515,16 +519,20 @@ final class ProcessMonitor: ObservableObject {
             }
         }
 
-        if let dt = deltaWallSeconds, dt > 0.2 {
-            let dtNs = dt * 1_000_000_000.0
-            for (pid, gpuNs) in currentGPU {
-                if let prevGpuNs = previousGPUTimes[pid], gpuNs >= prevGpuNs {
-                    perPIDGPU[pid] = (Double(gpuNs - prevGpuNs) / dtNs) * 100.0
+        if shouldSampleGPU {
+            if let dt = deltaWallSeconds, dt > 0.2 {
+                let dtNs = dt * 1_000_000_000.0
+                for (pid, gpuNs) in currentGPU {
+                    if let prevGpuNs = previousGPUTimes[pid], gpuNs >= prevGpuNs {
+                        perPIDGPU[pid] = (Double(gpuNs - prevGpuNs) / dtNs) * 100.0
+                    }
                 }
             }
+            previousGPUTimes = currentGPU
+        } else if !previousGPUTimes.isEmpty {
+            previousGPUTimes.removeAll()
         }
         previousSamples = currentRaw
-        previousGPUTimes = currentGPU
         previousSampleDate = now
 
         // ***** 第二步：汇总运行中的应用元数据（按最外层 `.app` 路径归并） *****
@@ -823,14 +831,14 @@ final class ProcessMonitor: ObservableObject {
         }
     }
 
-    /// 按当前选定维度对未关注的运行中应用与守护进程排序（手动模式下默认按内存降序以保持列表规整）。
+    /// 按当前选定维度对未关注的运行中应用与守护进程排序（手动模式下按名称静止排列，避免数值刷新导致条目跳动）。
     ///
     /// - Parameters:
     ///   - items: 运行中应用/服务快照数组。
     ///   - option: 目标排序维度。
     /// - Returns: 排序后的快照数组。
     static func sortRunning(_ items: [ProcessGroupSnapshot], by option: SortOption) -> [ProcessGroupSnapshot] {
-        let effectiveOption: SortOption = (option == .manual) ? .ram : option
+        let effectiveOption: SortOption = (option == .manual) ? .name : option
         return items.sorted { compareResourceMetric($0, $1, by: effectiveOption) }
     }
 
@@ -945,6 +953,27 @@ final class ProcessMonitor: ObservableObject {
     /// - Parameter id: 监控项 ID。
     func removeFromWatchlist(id: String) {
         watchedItems.removeAll { $0.id == id }
+        persistState()
+        sampleNow(forceWidgetReload: true)
+    }
+
+    /// 通过拖拽将指定关注项移动到目标关注项的位置，并自动切换为手动排序保存。
+    ///
+    /// - Parameters:
+    ///   - sourceID: 被拖拽的关注项 ID。
+    ///   - targetID: 放置目标关注项 ID。
+    func reorderWatchedItem(from sourceID: String, to targetID: String) {
+        guard sourceID != targetID,
+              let fromIndex = watchedItems.firstIndex(where: { $0.id == sourceID }),
+              let toIndex = watchedItems.firstIndex(where: { $0.id == targetID })
+        else {
+            return
+        }
+        let moved = watchedItems.remove(at: fromIndex)
+        watchedItems.insert(moved, at: toIndex)
+        if settings.sortOption != .manual {
+            settings.sortOption = .manual
+        }
         persistState()
         sampleNow(forceWidgetReload: true)
     }
